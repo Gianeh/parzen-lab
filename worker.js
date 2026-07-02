@@ -54,11 +54,13 @@ function parzenPayload(cfg) {
 
 /* ================================================================ the MLP */
 
+// needsZ: whether the derivative needs the pre-activation (sigmoid/tanh recover it from a,
+// so their Z buffers are never stored at all)
 const ACTIVATIONS = {
-  sigmoid: { f: (z) => 1 / (1 + Math.exp(-z)), df: (z, a) => a * (1 - a), monotone: true },
-  tanh: { f: Math.tanh, df: (z, a) => 1 - a * a, monotone: true },
-  softplus: { f: (z) => (z > 30 ? z : Math.log1p(Math.exp(z))), df: (z) => 1 / (1 + Math.exp(-z)), monotone: true },
-  silu: { f: (z) => z / (1 + Math.exp(-z)), df: (z) => { const s = 1 / (1 + Math.exp(-z)); return s + z * s * (1 - s); }, monotone: false },
+  sigmoid: { f: (z) => 1 / (1 + Math.exp(-z)), df: (z, a) => a * (1 - a), monotone: true, needsZ: false },
+  tanh: { f: Math.tanh, df: (z, a) => 1 - a * a, monotone: true, needsZ: false },
+  softplus: { f: (z) => (z > 30 ? z : Math.log1p(Math.exp(z))), df: (z) => 1 / (1 + Math.exp(-z)), monotone: true, needsZ: true },
+  silu: { f: (z) => z / (1 + Math.exp(-z)), df: (z) => { const s = 1 / (1 + Math.exp(-z)); return s + z * s * (1 - s); }, monotone: false, needsZ: true },
 };
 
 const softplus = ACTIVATIONS.softplus.f;
@@ -73,6 +75,8 @@ class MLP {
     this.sizes = sizes;
     this.act = ACTIVATIONS[activation];
     this.monotone = monotone;
+    this._bufs = new Map();   // per-batch-size reusable forward/backward buffers (GC relief)
+    this._eff = null;         // cached effective (softplus) weights in monotone mode
     const rng = makeRng(seed);
     this.W = []; this.b = [];
     for (let l = 0; l < sizes.length - 1; l++) {
@@ -93,71 +97,96 @@ class MLP {
     }
   }
 
+  markDirty() { this._eff = null; }
+
   effW(l) {
     if (!this.monotone) return this.W[l];
-    const raw = this.W[l], out = new Float64Array(raw.length);
-    for (let i = 0; i < raw.length; i++) out[i] = softplus(raw[i]);
-    return out;
+    if (!this._eff) {
+      this._eff = this.W.map((raw) => {
+        const out = new Float64Array(raw.length);
+        for (let i = 0; i < raw.length; i++) out[i] = softplus(raw[i]);
+        return out;
+      });
+    }
+    return this._eff[l];
   }
 
-  /** batch forward; keeps activations (and pre-activations) for backprop when train=true */
+  _buffers(B) {
+    let buf = this._bufs.get(B);
+    if (!buf) {
+      buf = {
+        A: this.sizes.map((s) => new Float64Array(B * s)),
+        Z: this.act.needsZ ? this.sizes.slice(1).map((s) => new Float64Array(B * s)) : null,
+        D: this.sizes.map((s) => new Float64Array(B * s)),
+      };
+      this._bufs.set(B, buf);
+    }
+    return buf;
+  }
+
+  /** batch forward into reused buffers; caches activations for backprop when train=true */
   forward(x, train = false) {
     const L = this.W.length;
     const B = x.length;
-    const A = [Float64Array.from(x)];
-    const Z = [];
-    let cur = A[0], curDim = 1;
+    const buf = this._buffers(B);
+    buf.A[0].set(x);
+    let cur = buf.A[0];
     for (let l = 0; l < L; l++) {
       const fi = this.sizes[l], fo = this.sizes[l + 1];
       const w = this.effW(l), bias = this.b[l];
-      const z = new Float64Array(B * fo);
+      const a = buf.A[l + 1];
+      const isLast = l === L - 1;
+      const f = isLast ? sigmoid : this.act.f;
+      const z = !isLast && this.act.needsZ ? buf.Z[l] : null;
       for (let bIdx = 0; bIdx < B; bIdx++) {
         const rowIn = bIdx * fi;
         for (let o = 0; o < fo; o++) {
           let acc = bias[o];
           const wRow = o * fi;
           for (let i = 0; i < fi; i++) acc += w[wRow + i] * cur[rowIn + i];
-          z[bIdx * fo + o] = acc;
+          const idx = bIdx * fo + o;
+          if (z) z[idx] = acc;
+          a[idx] = f(acc);
         }
       }
-      const a = new Float64Array(B * fo);
-      const isLast = l === L - 1;
-      for (let i = 0; i < z.length; i++) a[i] = isLast ? sigmoid(z[i]) : this.act.f(z[i]);
-      if (train) { Z.push(z); A.push(a); }
-      cur = a; curDim = fo;
+      cur = a;
     }
-    return train ? { out: cur, A, Z } : cur;
+    return train ? { out: cur, A: buf.A, Z: buf.Z, D: buf.D } : cur;
   }
 
   /** backprop dLoss/dOut into parameter gradients (accumulated into gW/gb) */
   backward(cache, dOut, gW, gb) {
     const L = this.W.length;
     const B = dOut.length;
-    let delta = new Float64Array(B);
     const lastA = cache.A[L];
-    for (let i = 0; i < B; i++) delta[i] = dOut[i] * lastA[i] * (1 - lastA[i]);   // final sigmoid
+    const delta0 = cache.D[L];
+    for (let i = 0; i < B; i++) delta0[i] = dOut[i] * lastA[i] * (1 - lastA[i]);   // final sigmoid
+    let delta = delta0;
     for (let l = L - 1; l >= 0; l--) {
       const fi = this.sizes[l], fo = this.sizes[l + 1];
       const aPrev = cache.A[l];
       const w = this.effW(l);
+      const gWl = gW[l], gbl = gb[l];
       for (let bIdx = 0; bIdx < B; bIdx++) {
         for (let o = 0; o < fo; o++) {
           const d = delta[bIdx * fo + o];
           if (d === 0) continue;
-          gb[l][o] += d;
+          gbl[o] += d;
           const wRow = o * fi, rowIn = bIdx * fi;
-          for (let i = 0; i < fi; i++) gW[l][wRow + i] += d * aPrev[rowIn + i];
+          for (let i = 0; i < fi; i++) gWl[wRow + i] += d * aPrev[rowIn + i];
         }
       }
       if (l > 0) {
-        const zPrev = cache.Z[l - 1];
-        const next = new Float64Array(B * fi);
+        const zPrev = cache.Z ? cache.Z[l - 1] : null;
+        const aAct = cache.A[l];
+        const next = cache.D[l];
+        const df = this.act.df;
         for (let bIdx = 0; bIdx < B; bIdx++) {
           for (let i = 0; i < fi; i++) {
             let acc = 0;
             for (let o = 0; o < fo; o++) acc += w[o * fi + i] * delta[bIdx * fo + o];
             const idx = bIdx * fi + i;
-            next[idx] = acc * this.act.df(zPrev[idx], cache.A[l][idx]);
+            next[idx] = acc * df(zPrev ? zPrev[idx] : 0, aAct[idx]);
           }
         }
         delta = next;
@@ -190,6 +219,7 @@ function applyMask() {
     const [l, o, i] = key.split(":").map(Number);
     sess.model.W[l][o * sess.model.sizes[l] + i] = zero;
   }
+  sess.model.markDirty();
 }
 
 const prunedList = () => [...sess.mask.keys()].map((k) => k.split(":").map(Number));
@@ -269,6 +299,13 @@ function setupTraining(cfg) {
   const M = 256;
   const penaltyPts = new Float64Array(M);
   for (let i = 0; i < M; i++) penaltyPts[i] = grid[0] + ((grid[grid.length - 1] - grid[0]) * i) / (M - 1);
+  const eps = (grid[grid.length - 1] - grid[0]) / 1024;
+  const penX = new Float64Array(3 * M);   // constant across epochs: [P-e, P, P+e]
+  for (let j = 0; j < M; j++) {
+    penX[j] = penaltyPts[j] - eps;
+    penX[M + j] = penaltyPts[j];
+    penX[2 * M + j] = penaltyPts[j] + eps;
+  }
 
   sess.model = model;
   sess.config = cfg;
@@ -282,8 +319,11 @@ function setupTraining(cfg) {
     monoW: cfg.monotonicity === "penalty" ? Number(cfg.mono_weight || 0) : 0,
     curvW: Number(cfg.curv_weight || 0),
     rectify: cfg.rectify !== false,
-    penaltyPts,
-    eps: (grid[grid.length - 1] - grid[0]) / 1024,
+    penaltyPts, eps, penX,
+    dP: new Float64Array(3 * M),
+    gW: model.W.map((w) => new Float64Array(w.length)),
+    gb: model.b.map((b) => new Float64Array(b.length)),
+    dOut: new Float64Array(samples.length),
     epochs,
     every: cadence(cfg, epochs),
     weightsStride: nWeights > 20000 ? 5 : 1,
@@ -316,12 +356,13 @@ function setupTraining(cfg) {
 function trainStep() {
   const c = sess.ctx, m = sess.model;
   const n = c.inputs.length;
-  const gW = m.W.map((w) => new Float64Array(w.length));
-  const gb = m.b.map((b) => new Float64Array(b.length));
+  const gW = c.gW, gb = c.gb;
+  for (const g of gW) g.fill(0);
+  for (const g of gb) g.fill(0);
 
   // data term
   const cache = m.forward(c.inputs, true);
-  const dOut = new Float64Array(n);
+  const dOut = c.dOut;
   let loss = 0;
   for (let i = 0; i < n; i++) {
     const diff = cache.out[i] - c.targets[i];
@@ -334,14 +375,9 @@ function trainStep() {
   // penalties via finite differences at the collocation points (three shifted copies)
   if (c.monoW > 0 || c.curvW > 0) {
     const M = c.penaltyPts.length, e = c.eps;
-    const X = new Float64Array(3 * M);
-    for (let j = 0; j < M; j++) {
-      X[j] = c.penaltyPts[j] - e;
-      X[M + j] = c.penaltyPts[j];
-      X[2 * M + j] = c.penaltyPts[j] + e;
-    }
-    const pc = m.forward(X, true);
-    const dP = new Float64Array(3 * M);
+    const pc = m.forward(c.penX, true);
+    const dP = c.dP;
+    dP.fill(0);
     for (let j = 0; j < M; j++) {
       const fm = pc.out[j], f0 = pc.out[M + j], fp = pc.out[2 * M + j];
       if (c.monoW > 0) {
@@ -393,7 +429,8 @@ function trainStep() {
       }
     }
   }
-  applyMask();   // pruned connections stay pruned through training
+  m.markDirty();   // weights changed: invalidate the cached softplus weights
+  applyMask();     // pruned connections stay pruned through training
   return loss;
 }
 
@@ -454,6 +491,7 @@ function togglePrune(cmd, msg) {
   } else if (cmd === "unprune" && sess.mask.has(key)) {
     w[o * fi + i] = sess.mask.get(key);
     sess.mask.delete(key);
+    sess.model.markDirty();
   }
   if (!sess.running) postMessage(fullSnapshot(null, 0, null));
 }
