@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>parzen-lab</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='M1 14 Q5 14 6.5 8.5 T15 2' stroke='%232a4fae' stroke-width='2.4' fill='none' stroke-linecap='round'/></svg>">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">parzen<span class="tag">-lab</span></div>
+  <nav class="stagenav" aria-label="Pipeline stages">
+    <a href="#stage-dist" id="nav-dist" class="is-current"><span class="n">1</span>Distribution</a>
+    <a href="#stage-parzen" id="nav-parzen"><span class="n">2</span>Parzen window</a>
+    <a href="#stage-net" id="nav-net"><span class="n">3</span>Neural network</a>
+  </nav>
+</header>
+
+<main>
+
+<!-- ============================================================ stage 1 -->
+<section class="stage" id="stage-dist">
+  <div class="stage-head">
+    <h2><span class="stageno">1 ·</span> Build the true distribution</h2>
+    <p class="lede">Compose a mixture of components with known pdf and CDF. Everything downstream
+    is scored against this exact truth, so every error you will see is real.</p>
+  </div>
+  <div class="stage-grid">
+    <aside class="panel">
+      <h3>Mixture components</h3>
+      <p class="hint">Weights are normalized automatically. Add as many components as you like.</p>
+      <div class="field">
+        <label for="preset">Preset</label>
+        <select id="preset">
+          <option value="">custom…</option>
+          <option value="gauss" selected>single Gaussian N(0,1)</option>
+          <option value="sym">symmetric bimodal</option>
+          <option value="asym3">asymmetric trimodal</option>
+          <option value="spike">spike in broad</option>
+          <option value="zoo">Gaussian + uniform + exponential</option>
+        </select>
+      </div>
+      <div id="components"></div>
+      <div class="btn-row">
+        <button class="btn" id="add-component">+ add component</button>
+      </div>
+      <p class="error-note" id="dist-error"></p>
+    </aside>
+    <div class="viz">
+      <div class="chart-card" id="chart-true-pdf">
+        <div class="chart-head">
+          <div><h4>True density f(x)</h4></div>
+          <div class="legend"></div>
+          <button class="expand" data-expand="chart-true-pdf" aria-label="Expand chart" title="Expand">⤢</button>
+        </div>
+        <div class="chart-body"></div>
+      </div>
+      <div class="chart-card" id="chart-true-cdf">
+        <div class="chart-head">
+          <div><h4>True CDF F(x)</h4>
+          <p class="chart-note">The CDF is the integral of the density; this curve is what the network will learn.</p></div>
+          <div class="legend"></div>
+          <button class="expand" data-expand="chart-true-cdf" aria-label="Expand chart" title="Expand">⤢</button>
+        </div>
+        <div class="chart-body"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ stage 2 -->
+<section class="stage" id="stage-parzen">
+  <div class="stage-head">
+    <h2><span class="stageno">2 ·</span> Estimate it with a Parzen window</h2>
+    <p class="lede">Draw n samples, place one window of mass 1/n on each, and average them.
+    Watch the estimate assemble itself, then compare it to the truth it has never seen.</p>
+  </div>
+  <div class="stage-grid">
+    <aside class="panel">
+      <h3>Estimator settings</h3>
+      <p class="hint">The estimator only ever sees the samples, never the true curve.</p>
+      <div class="field">
+        <label for="n-samples">Samples <output id="n-samples-out">1000</output></label>
+        <input type="range" id="n-samples" min="0" max="100" value="50">
+        <p class="sub">More samples sharpen the estimate only if the window size adapts to n.</p>
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label for="sample-seed">Seed</label>
+          <input type="number" id="sample-seed" value="0" step="1">
+          <label class="check sub-check"><input type="checkbox" id="sample-seed-rand"> random</label>
+        </div>
+        <div class="field">
+          <label for="kernel">Window shape</label>
+          <select id="kernel"></select>
+        </div>
+      </div>
+      <div class="field">
+        <svg id="kernel-preview" width="120" height="34" aria-hidden="true"></svg>
+        <p class="sub" id="kernel-note"></p>
+      </div>
+      <div class="field">
+        <label for="strategy">Window-size strategy</label>
+        <select id="strategy"></select>
+        <p class="sub" id="strategy-note"></p>
+      </div>
+      <div class="field" id="manual-h-field" hidden>
+        <label for="manual-h">Window size h <output id="manual-h-out">0.20</output></label>
+        <input type="range" id="manual-h" min="0" max="100" value="50">
+      </div>
+      <div class="field">
+        <label for="anim-speed">Construction speed</label>
+        <select id="anim-speed">
+          <option value="25">slow · watch each window</option>
+          <option value="150" selected>normal</option>
+          <option value="1200">fast</option>
+          <option value="0">instant · skip animation</option>
+        </select>
+      </div>
+      <div class="btn-row">
+        <button class="btn btn-primary" id="run-parzen">Run estimation</button>
+        <button class="btn" id="skip-anim" hidden>Skip to result</button>
+      </div>
+      <p class="error-note" id="parzen-error"></p>
+    </aside>
+    <div class="viz">
+      <div class="notice" id="parzen-stale">The distribution changed since this run. Run the estimation again.</div>
+      <div class="empty" id="parzen-empty">Choose the settings and press <strong>Run estimation</strong> to watch the Parzen estimate being built sample by sample.</div>
+      <div id="parzen-results" hidden>
+        <div class="viz">
+          <div class="tiles" id="parzen-tiles"></div>
+          <div class="chart-card" id="chart-construct">
+            <div class="chart-head">
+              <div><h4>Density construction</h4>
+              <p class="construct-caption" id="construct-caption"></p></div>
+              <div class="legend" id="construct-legend"></div>
+              <button class="expand" data-expand="chart-construct" aria-label="Expand chart" title="Expand">⤢</button>
+            </div>
+            <div class="chart-body"><canvas class="chart-canvas" id="construct-canvas" height="260"></canvas></div>
+          </div>
+          <div class="chart-card" id="chart-parzen-cdf">
+            <div class="chart-head">
+              <div><h4>CDF: estimate vs truth</h4>
+              <p class="chart-note">The empirical CDF is the raw staircase the samples define on their own.</p></div>
+              <div class="legend"></div>
+          <button class="expand" data-expand="chart-parzen-cdf" aria-label="Expand chart" title="Expand">⤢</button>
+            </div>
+            <div class="chart-body"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ stage 3 -->
+<section class="stage" id="stage-net">
+  <div class="stage-head">
+    <h2><span class="stageno">3 ·</span> Distill it into a neural network</h2>
+    <p class="lede">An MLP regresses the Parzen CDF, trained only on the sample points
+    (x<sub>i</sub>, F̂(x<sub>i</sub>)). The pdf is recovered as the derivative of the network.
+    Watch what it learns, epoch by epoch.</p>
+  </div>
+  <div class="stage-grid">
+    <aside class="panel">
+      <h3>Network &amp; training</h3>
+      <p class="hint">Sigmoid activations mirror the shape of a CDF; capacity must grow with the target's sharpness.</p>
+      <div class="field">
+        <label>Hidden layers</label>
+        <div class="layers" id="layers"></div>
+        <p class="sub">Width per layer. One hidden layer of 32 handles most smooth targets.</p>
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label for="activation">Activation <span class="help" tabindex="0" data-help="Must be smooth: the pdf is the derivative of the network, so ReLU would give a discontinuous density. Sigmoid mirrors the shape of a CDF. silu is not monotone, so it cannot be combined with the Sill constraint.">?</span></label>
+          <select id="activation"></select>
+        </div>
+        <div class="field">
+          <label for="optimizer">Optimizer <span class="help" tabindex="0" data-help="Adam adapts a per-parameter step size. In the study, plain SGD undershot its Parzen target and switching to Adam closed the gap exactly.">?</span></label>
+          <select id="optimizer">
+            <option value="adam" selected>Adam</option>
+            <option value="sgd">SGD</option>
+          </select>
+        </div>
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label for="lr">Learning rate <span class="help" tabindex="0" data-help="Step size of the optimizer, kept fixed for the whole run. 0.03 with Adam is the study's default.">?</span></label>
+          <input type="number" id="lr" value="0.03" step="0.001" min="0.00001">
+        </div>
+        <div class="field">
+          <label for="epochs">Epochs <span class="help" tabindex="0" data-help="Full-batch passes over the n training points for one Train run. After it finishes (or you stop it), Continue trains on from the current epoch, without a limit, until you stop it.">?</span></label>
+          <input type="number" id="epochs" value="5000" step="500" min="1" max="100000">
+        </div>
+      </div>
+      <div class="field">
+        <label for="snap-every">Snapshot every <span class="help" tabindex="0" data-help="How often (in epochs) the charts, metrics, and network view are refreshed during training. Leave empty for auto, about 150 snapshots per run. Small values look smoother but slow training down.">?</span></label>
+        <input type="number" id="snap-every" min="1" step="10" placeholder="auto">
+      </div>
+      <div class="field">
+        <label for="target">Training target</label>
+        <select id="target">
+          <option value="parzen" selected>Parzen CDF (the pipeline)</option>
+          <option value="empirical">empirical CDF (ablation)</option>
+        </select>
+        <p class="sub" id="target-note">Labels are the Parzen estimate at the sample points.</p>
+      </div>
+      <div class="field">
+        <label for="monotonicity">Monotonicity</label>
+        <select id="monotonicity">
+          <option value="none" selected>none (unconstrained)</option>
+          <option value="penalty">soft penalty on dF/dx &lt; 0</option>
+          <option value="sill">Sill: monotone by construction</option>
+        </select>
+        <p class="sub" id="mono-note">The study's winner is downstream rectification, below.</p>
+      </div>
+      <div class="field" id="mono-weight-field" hidden>
+        <label for="mono-weight">Penalty weight λ</label>
+        <input type="number" id="mono-weight" value="10" step="1" min="0">
+      </div>
+      <div class="field">
+        <label for="curv-weight">Curvature penalty (0 = off) <span class="help" tabindex="0" data-help="Adds λ·mean((d²F/dx²)²) at 256 points spanning the domain: a smoothness prior that fits the underlying trend instead of the labels' wiggle. Unlike weight decay, it does not bias the CDF toward a constant.">?</span></label>
+        <input type="number" id="curv-weight" value="0" step="0.001" min="0">
+      </div>
+      <div class="field check">
+        <input type="checkbox" id="rectify" checked>
+        <label for="rectify">Downstream rectification <span class="help" tabindex="0" data-help="Displays the network's CDF after a cumulative max, rescaled to [0,1]: guarantees a monotone CDF and a unit-mass density at negligible accuracy cost. The study's winning monotonicity strategy.">?</span></label>
+      </div>
+      <div class="field">
+        <label for="net-seed">Seed</label>
+        <input type="number" id="net-seed" value="0" step="1">
+        <label class="check sub-check"><input type="checkbox" id="net-seed-rand"> random</label>
+        <p class="sub">Fixed seeds make runs exactly repeatable. With random on, a fresh seed is
+        drawn each run and shown here, so any run can still be reproduced.</p>
+      </div>
+      <div class="btn-row">
+        <button class="btn btn-primary" id="btn-train" disabled>Train</button>
+        <button class="btn" id="btn-continue" disabled title="Keep training from the current epoch, no limit, until you stop">Continue</button>
+        <button class="btn" id="btn-pause" disabled>Pause</button>
+        <button class="btn btn-danger-ghost" id="btn-stop" disabled>Stop</button>
+        <button class="btn" id="btn-reset" disabled>Reset</button>
+      </div>
+      <div class="field" style="margin-top:14px">
+        <label for="ckpt-name">Save checkpoint <span class="help" tabindex="0" data-help="Downloads a JSON file with the network weights, configuration, epoch, and pruned connections. Everything runs in your browser; nothing is uploaded anywhere.">?</span></label>
+        <div class="field-row">
+          <input type="text" id="ckpt-name" placeholder="name (optional)">
+          <button class="btn" id="btn-save" disabled style="flex:none">Save</button>
+        </div>
+      </div>
+      <p class="error-note" id="train-error"></p>
+    </aside>
+    <div class="viz">
+      <div class="empty" id="net-empty">Run the Parzen estimation in stage 2 first; its samples and labels are the training set.</div>
+      <div id="net-results" hidden>
+        <div class="viz">
+          <div class="status-line"><span class="status-dot" id="status-dot"></span><span id="status-text">idle</span></div>
+          <div class="tiles" id="net-tiles"></div>
+          <div class="chart-card">
+            <div class="chart-head">
+              <div><h4>The network</h4>
+              <p class="chart-note" id="net-diagram-note">Edge thickness is |weight|; blue is positive, red is negative. Hover for values, click a connection to prune it.</p></div>
+              <button class="expand" data-expand="network" aria-label="Expand network view" title="Expand">⤢</button>
+            </div>
+            <div class="chart-body" style="position:relative">
+              <svg class="net-svg" id="net-svg"></svg>
+              <div class="tooltip" id="net-tooltip"></div>
+            </div>
+            <div class="weight-scale"><span id="w-min">−1</span><span class="bar"></span><span id="w-max">+1</span><span class="ws-note">· dashed gray = pruned (click to restore)</span></div>
+          </div>
+          <div class="chart-card" id="chart-fit">
+            <div class="chart-head">
+              <div><h4>What the network is learning · CDF</h4>
+              <p class="chart-note" id="fit-note"></p></div>
+              <div class="legend"></div>
+          <button class="expand" data-expand="chart-fit" aria-label="Expand chart" title="Expand">⤢</button>
+            </div>
+            <div class="chart-body"></div>
+          </div>
+          <div class="chart-card" id="chart-pdf-fit">
+            <div class="chart-head">
+              <div><h4>Recovered density · derivative of the network</h4></div>
+              <div class="legend"></div>
+          <button class="expand" data-expand="chart-pdf-fit" aria-label="Expand chart" title="Expand">⤢</button>
+            </div>
+            <div class="chart-body"></div>
+          </div>
+          <div class="chart-card" id="chart-loss">
+            <div class="chart-head">
+              <div><h4>Training loss (MSE, log scale)</h4></div>
+              <div class="legend"></div>
+          <button class="expand" data-expand="chart-loss" aria-label="Expand chart" title="Expand">⤢</button>
+            </div>
+            <div class="chart-body"></div>
+          </div>
+          <div class="chart-card" id="chart-ks">
+            <div class="chart-head">
+              <div><h4>CDF gap (KS) over training</h4>
+              <p class="chart-note">Against the Parzen target it regresses, and against the hidden truth.</p></div>
+              <div class="legend"></div>
+          <button class="expand" data-expand="chart-ks" aria-label="Expand chart" title="Expand">⤢</button>
+            </div>
+            <div class="chart-body"></div>
+          </div>
+          <div class="trainlog" id="trainlog" aria-live="polite"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer class="footer">
+  <span>parzen-lab · everything runs in your browser, nothing leaves it</span>
+  <a href="https://github.com/Gianeh/parzen-lab">GitHub</a>
+</footer>
+
+
+<dialog id="viz-modal">
+  <div class="modal-head">
+    <h4 id="modal-title"></h4>
+    <span class="modal-hint">scroll to zoom · drag to pan · double-click to reset</span>
+    <button class="btn" id="modal-close">Close</button>
+  </div>
+  <div class="chart-card modal-card" id="modal-chart-card" hidden>
+    <div class="chart-head"><div></div><div class="legend"></div></div>
+    <div class="chart-body"></div>
+  </div>
+  <div class="chart-card modal-card" id="modal-net-card" hidden>
+    <p class="chart-note" id="modal-net-note"></p>
+    <div class="chart-body" style="position:relative">
+      <svg class="net-svg" id="modal-net-svg"></svg>
+      <div class="tooltip" id="modal-net-tooltip"></div>
+    </div>
+  </div>
+</dialog>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
