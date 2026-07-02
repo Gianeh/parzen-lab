@@ -93,5 +93,19 @@ await waitFor("done");
 const sill = frames.filter((f) => f.type === "snapshot" && f.loss != null).at(-1);
 assert.equal(sill.violations, 0, "Sill: monotone by construction");
 
+
+// shard-reduced gradient: two identical runs must match to the last bit (n above the
+// parallel threshold so the 4-shard path is exercised; Node uses the sequential fallback,
+// which is identical by construction to the parallel one)
+const finals = [];
+for (let r = 0; r < 2; r++) {
+  frames.length = 0;
+  send({ cmd: "start", config: { ...CFG, n: 5000, epochs: 150 } });
+  await waitFor("done");
+  finals.push(frames.filter((f) => f.type === "snapshot" && f.loss != null).at(-1).loss);
+}
+assert.strictEqual(finals[0], finals[1], "bit-identical reruns");
+console.log("deterministic final loss @ n=5000:", finals[0].toPrecision(17));
+
 console.log("all checks passed");
 process.exit(0);

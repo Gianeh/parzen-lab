@@ -202,7 +202,58 @@ class MLP {
       for (let i = 0; i < raw.length; i++) gW[l][i] *= sigmoid(raw[i]);
     }
   }
+
+  scratch(B) {
+    if (!this._scratch) this._scratch = new Map();
+    let s = this._scratch.get(B);
+    if (!s) { s = new Float64Array(B); this._scratch.set(B, s); }
+    return s;
+  }
 }
+
+/* ================================================================ data-parallel gradient
+
+   The full-batch data gradient is ALWAYS computed as 4 fixed shards reduced in fixed order,
+   whether the shards run on sub-workers (parallel) or in a loop (fallback). Fixed shards and
+   a fixed reduction order make the floating-point result identical everywhere: same numbers
+   on any machine, any core count, parallel or not. Parallelism only changes wall-clock time. */
+
+const SHARDS = 4;
+const PARALLEL_MIN_N = 4000;   // below this, message round-trips cost more than they save
+let shardPool = null;          // sub-workers, spawned once, reused across runs
+let shardSeq = 0;
+const shardWaits = new Map();  // seq -> resolve
+
+/** partial data gradient of one shard; returns the (unnormalized) sum of squared errors */
+function shardGradLocal(model, inputs, targets, nTotal, gW, gb) {
+  const B = inputs.length;
+  const cache = model.forward(inputs, true);
+  const dOut = model.scratch(B);
+  let lossSum = 0;
+  for (let i = 0; i < B; i++) {
+    const diff = cache.out[i] - targets[i];
+    lossSum += diff * diff;
+    dOut[i] = (2 * diff) / nTotal;
+  }
+  model.backward(cache, dOut, gW, gb);
+  return lossSum;
+}
+
+function ensureShardPool() {
+  if (shardPool) return shardPool;
+  shardPool = Array.from({ length: SHARDS }, () => {
+    const w = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+    w.onmessage = (e) => {
+      const resolve = shardWaits.get(e.data.shardSeq);
+      if (resolve) { shardWaits.delete(e.data.shardSeq); resolve(e.data); }
+    };
+    return w;
+  });
+  return shardPool;
+}
+
+/* shard-side state (when this same script runs as a sub-worker) */
+let shard = null;
 
 /* ================================================================ training session */
 
@@ -323,7 +374,18 @@ function setupTraining(cfg) {
     dP: new Float64Array(3 * M),
     gW: model.W.map((w) => new Float64Array(w.length)),
     gb: model.b.map((b) => new Float64Array(b.length)),
-    dOut: new Float64Array(samples.length),
+    // 4 fixed shards (bounds depend only on n) + per-shard partial gradients
+    shards: Array.from({ length: SHARDS }, (_, k) => {
+      const a = Math.floor((k * n) / SHARDS), b = Math.floor(((k + 1) * n) / SHARDS);
+      return { inputs: samples.slice(a, b), targets: targets.slice(a, b) };
+    }),
+    partials: Array.from({ length: SHARDS }, () => ({
+      gW: model.W.map((w) => new Float64Array(w.length)),
+      gb: model.b.map((b) => new Float64Array(b.length)),
+    })),
+    // force_sequential is a test hook: both paths compute the same 4-shard reduction,
+    // so they must produce bit-identical results on the same JS engine
+    parallel: !cfg.force_sequential && n >= PARALLEL_MIN_N && typeof Worker !== "undefined",
     epochs,
     every: cadence(cfg, epochs),
     weightsStride: nWeights > 20000 ? 5 : 1,
@@ -335,6 +397,17 @@ function setupTraining(cfg) {
     adamVb: model.b.map((b) => new Float64Array(b.length)),
     adamT: 0,
   };
+
+  if (sess.ctx.parallel) {
+    ensureShardPool().forEach((w, k) => {
+      const s = sess.ctx.shards[k];
+      w.postMessage({
+        job: "shard-init", sizes: model.sizes,
+        activation: cfg.activation ?? "sigmoid", monotone: cfg.monotonicity === "sill",
+        inputs: s.inputs, targets: s.targets, nTotal: n,
+      });
+    });
+  }
 
   const show = Math.min(n, 250);
   const order = [...samples.keys()].sort((a, b) => samples[a] - samples[b]);
@@ -353,24 +426,41 @@ function setupTraining(cfg) {
   });
 }
 
-function trainStep() {
+async function trainStep() {
   const c = sess.ctx, m = sess.model;
   const n = c.inputs.length;
   const gW = c.gW, gb = c.gb;
   for (const g of gW) g.fill(0);
   for (const g of gb) g.fill(0);
 
-  // data term
-  const cache = m.forward(c.inputs, true);
-  const dOut = c.dOut;
-  let loss = 0;
-  for (let i = 0; i < n; i++) {
-    const diff = cache.out[i] - c.targets[i];
-    loss += diff * diff;
-    dOut[i] = (2 * diff) / n;
+  // data term: the 4 fixed shards, on the pool or in-place, then reduced in fixed order
+  let partials;
+  if (c.parallel) {
+    partials = await Promise.all(ensureShardPool().map((w) => {
+      const seq = ++shardSeq;
+      const p = new Promise((resolve) => shardWaits.set(seq, resolve));
+      w.postMessage({ job: "shard-grad", seq, W: m.W, b: m.b });
+      return p;
+    }));
+  } else {
+    partials = c.shards.map((s, k) => {
+      const pk = c.partials[k];
+      for (const g of pk.gW) g.fill(0);
+      for (const g of pk.gb) g.fill(0);
+      return { gW: pk.gW, gb: pk.gb, lossSum: shardGradLocal(m, s.inputs, s.targets, n, pk.gW, pk.gb) };
+    });
   }
-  loss /= n;
-  m.backward(cache, dOut, gW, gb);
+  let lossSum = 0;
+  for (const p of partials) {
+    lossSum += p.lossSum;
+    for (let l = 0; l < gW.length; l++) {
+      const dst = gW[l], src = p.gW[l];
+      for (let i = 0; i < dst.length; i++) dst[i] += src[i];
+      const dstB = gb[l], srcB = p.gb[l];
+      for (let i = 0; i < dstB.length; i++) dstB[i] += srcB[i];
+    }
+  }
+  let loss = lossSum / n;
 
   // penalties via finite differences at the collocation points (three shifted copies)
   if (c.monoW > 0 || c.curvW > 0) {
@@ -442,7 +532,7 @@ function runEpochs(nEpochs) {
   sess.running = true;
   applyMask();
 
-  const chunk = () => {
+  const chunk = async () => {
     if (myId !== sess.stopId) return;                 // superseded / stopped
     if (sess.paused) { setTimeout(chunk, 60); return; }
     const c = sess.ctx;
@@ -450,7 +540,8 @@ function runEpochs(nEpochs) {
     while (performance.now() - start < 30) {
       if (targetEpoch !== null && sess.epoch >= targetEpoch) break;
       sess.epoch++;
-      lossVal = trainStep();
+      lossVal = await trainStep();
+      if (myId !== sess.stopId) return;               // stopped while awaiting the shards
       if (sess.epoch % c.every === 0 || sess.epoch === targetEpoch) {
         snaps++;
         const elapsed = (performance.now() - t0) / 1000;
@@ -501,6 +592,26 @@ function togglePrune(cmd, msg) {
 self.onmessage = (e) => {
   const msg = e.data;
   try {
+    if (msg.job === "shard-init") {
+      // this instance is a gradient sub-worker: hold one fixed shard of the training set
+      const model = new MLP(msg.sizes, msg.activation, msg.monotone, 0);
+      shard = {
+        model, inputs: msg.inputs, targets: msg.targets, nTotal: msg.nTotal,
+        gW: model.W.map((w) => new Float64Array(w.length)),
+        gb: model.b.map((b) => new Float64Array(b.length)),
+      };
+      return;
+    }
+    if (msg.job === "shard-grad") {
+      const m = shard.model;
+      for (let l = 0; l < m.W.length; l++) { m.W[l].set(msg.W[l]); m.b[l].set(msg.b[l]); }
+      m.markDirty();
+      for (const g of shard.gW) g.fill(0);
+      for (const g of shard.gb) g.fill(0);
+      const lossSum = shardGradLocal(m, shard.inputs, shard.targets, shard.nTotal, shard.gW, shard.gb);
+      postMessage({ shardSeq: msg.seq, gW: shard.gW, gb: shard.gb, lossSum });
+      return;
+    }
     if (msg.job === "parzen") {
       try {
         postMessage({ id: msg.id, result: parzenPayload(msg.cfg) });
