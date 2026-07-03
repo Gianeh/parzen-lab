@@ -107,5 +107,28 @@ for (let r = 0; r < 2; r++) {
 assert.strictEqual(finals[0], finals[1], "bit-identical reruns");
 console.log("deterministic final loss @ n=5000:", finals[0].toPrecision(17));
 
+
+// the course schedule h1/sqrt(n): correct h, and near the statistical floor on the trimodal
+{
+  const tri = [
+    { type: "gaussian", params: { mean: -2, std: 0.5 }, weight: 0.3 },
+    { type: "gaussian", params: { mean: 1, std: 1 }, weight: 0.5 },
+    { type: "gaussian", params: { mean: 4, std: 0.3 }, weight: 0.2 }];
+  frames.length = 0;
+  const id = 991;
+  const wait = new Promise((res) => {
+    const iv = setInterval(() => {
+      const f = frames.find((x) => x.id === id);
+      if (f) { clearInterval(iv); res(f); }
+    }, 10);
+  });
+  send({ job: "parzen", id, cfg: { components: tri, n: 1000, seed: 0, kernel: "logistic",
+                                   strategy: "sqrt_n", h1: 3 } });
+  const { result } = await wait;
+  assert(Math.abs(result.h - 3 / Math.sqrt(1000)) < 1e-12, "h = h1/sqrt(n)");
+  assert(result.ks_vs_truth < 0.04, `sqrt_n near the floor on the trimodal (ks ${result.ks_vs_truth})`);
+  console.log("sqrt_n rule @ n=1000, h1=3: KS =", result.ks_vs_truth.toFixed(4));
+}
+
 console.log("all checks passed");
 process.exit(0);

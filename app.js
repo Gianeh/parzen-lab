@@ -76,13 +76,15 @@ const KERNEL_NOTES = {
   triangular: "Compact support, piecewise linear.",
 };
 const STRATEGY_NOTES = {
+  sqrt_n: "The classic consistency schedule: fix h₁ once, the window shrinks as h₁/√n. Any sensible h₁ lands near the optimum.",
   manual: "You pick h yourself. Slide it to feel over- and under-smoothing.",
-  silverman: "Rule of thumb derived for a Gaussian window; tends to over-smooth multimodal shapes.",
-  variance_matched: "Silverman rescaled by the window's own spread; the study's best selector at large n.",
+  silverman: "Rule of thumb whose constant assumes a gaussian window: with other shapes it over-smooths (logistic: ~1.8×), and it blurs multimodal densities.",
+  variance_matched: "Silverman rescaled by the window's own spread, fixing the shape mismatch; still a rule of thumb.",
   adaptive: "Abramson: a per-sample size, smaller where data is dense. Best on disparate-scale densities.",
   likelihood_cv: "Leave-one-out likelihood search. Strong at small n; O(n²), capped at n ≤ 2000.",
-  lscv: "Least-squares CV, minimizes integrated squared error; the study's best under 2k samples. O(n²), capped at n ≤ 2000.",
+  lscv: "Least-squares CV, minimizes integrated squared error. O(n²), capped at n ≤ 2000.",
 };
+const STRATEGY_LABELS = { sqrt_n: "h₁ / √n (fixed schedule)" };
 
 /* ---------------------------------------------------------------- a small SVG line chart */
 
@@ -470,12 +472,20 @@ function updateStrategyUI() {
   const s = $("#strategy").value;
   const n = sliderToN(+$("#n-samples").value);
   $("#manual-h-field").hidden = s !== "manual";
+  $("#h1-field").hidden = s !== "sqrt_n";
+  if (s === "sqrt_n") {
+    const h1 = +$("#h1").value || 0;
+    $("#h1-note").textContent = h1 > 0
+      ? `h = h₁/√n = ${fmt(h1 / Math.sqrt(n))} at the current n = ${n.toLocaleString("en-US")}`
+      : "h₁ must be positive";
+  }
   let note = STRATEGY_NOTES[s] || "";
   if ((s === "lscv" || s === "likelihood_cv") && n > state.reg.cv_max_n) {
     note += ` Current n = ${n.toLocaleString("en-US")} exceeds the cap.`;
   }
   $("#strategy-note").textContent = note;
 }
+$("#h1").addEventListener("input", updateStrategyUI);
 
 $("#n-samples").addEventListener("input", () => {
   $("#n-samples-out").textContent = sliderToN(+$("#n-samples").value).toLocaleString("en-US");
@@ -629,6 +639,7 @@ $("#run-parzen").addEventListener("click", async () => {
     kernel: $("#kernel").value,
     strategy: $("#strategy").value,
     h_manual: sliderToH(+$("#manual-h").value),
+    h1: +$("#h1").value,
   };
   const btn = $("#run-parzen");
   btn.disabled = true; btn.textContent = "Sampling…";
@@ -668,7 +679,7 @@ function onConstructionDone() {
     ["Window size h", h.per_sample ? `${fmt(h.mean)} <span class="unit">avg</span>` : fmt(h.mean)],
     ["CDF gap (KS) vs truth", fmt(d.ks_vs_truth)],
     ["Window shape", state.parzenCfg.kernel],
-    ["Strategy", state.parzenCfg.strategy.replace("_", " ")],
+    ["Strategy", STRATEGY_LABELS[state.parzenCfg.strategy] || state.parzenCfg.strategy.replace("_", " ")],
   ].map(([l, v]) => `<div class="tile"><div class="t-label">${l}</div><div class="t-value">${v}</div></div>`).join("");
   $("#nav-parzen").classList.add("is-done");
   $("#net-empty").textContent = "Ready: the training set is the stage-2 samples with their Parzen CDF labels. Configure the network and press Train.";
@@ -1262,7 +1273,7 @@ async function boot() {
   };
   $("#kernel").innerHTML = state.reg.kernels.map((k) => `<option value="${k}">${k}</option>`).join("");
   $("#strategy").innerHTML = state.reg.strategies
-    .map((s) => `<option value="${s}" ${s === "silverman" ? "selected" : ""}>${s.replace("_", " ")}</option>`).join("");
+    .map((s) => `<option value="${s}" ${s === "sqrt_n" ? "selected" : ""}>${STRATEGY_LABELS[s] || s.replace("_", " ")}</option>`).join("");
   $("#activation").innerHTML = state.reg.activations
     .map((a) => `<option value="${a}" ${a === "sigmoid" ? "selected" : ""}>${a}</option>`).join("");
   state.components = PRESETS.gauss.map((c) => ({ ...c, params: { ...c.params } }));

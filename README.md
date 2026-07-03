@@ -19,9 +19,10 @@ form, every error you see downstream is real, not eyeballed.
 
 **2 · Estimate it with a Parzen window.** Draw n seeded samples and watch the estimate being
 built one window at a time. Choose the window shape (logistic, gaussian, box, Epanechnikov,
-triangular) and the window-size strategy (manual, Silverman, variance-matched, adaptive
-Abramson, likelihood cross-validation, least-squares cross-validation). The Kolmogorov-Smirnov
-gap against the truth is computed for you.
+triangular) and the window-size strategy: the classic fixed schedule h₁/√n (the default),
+manual, Silverman, variance-matched, adaptive Abramson, likelihood cross-validation, or
+least-squares cross-validation. The Kolmogorov-Smirnov gap against the truth is computed
+for you.
 
 **3 · Distill it into a neural network.** A small MLP regresses the estimated CDF on the
 sample points only; the density is recovered as the derivative of the network. Configure

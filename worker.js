@@ -30,7 +30,7 @@ function parzenPayload(cfg) {
   }
   const rng = makeRng(cfg.seed ?? 0);
   const samples = mix.sample(n, rng);
-  const h = strategy(samples, kernel, cfg.h_manual);
+  const h = strategy(samples, kernel, cfg);
   const grid = mix.grid();
   const pCdf = parzenCdf(grid, samples, h, kernel);
   const pPdf = parzenPdf(grid, samples, h, kernel);

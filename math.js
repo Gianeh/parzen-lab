@@ -380,8 +380,17 @@ export function adaptive(samples, kernel) {
   return out;
 }
 
+/* Every strategy receives (samples, kernel, cfg); cfg carries strategy-specific inputs
+   (cfg.h1 for the fixed schedule, cfg.h_manual for the manual slider). */
 export const STRATEGIES = {
-  manual: (s, k, h) => {
+  sqrt_n: (s, k, cfg) => {
+    // the course's fixed (deterministic) schedule: pick h1 once, shrink as h1/sqrt(n)
+    const h1 = Number(cfg?.h1 ?? 1);
+    if (!(h1 > 0)) throw new Error("the h1/sqrt(n) rule needs a positive h1");
+    return h1 / Math.sqrt(s.length);
+  },
+  manual: (s, k, cfg) => {
+    const h = cfg?.h_manual;
     if (!(h > 0)) throw new Error("manual strategy needs a positive window size");
     return h;
   },
