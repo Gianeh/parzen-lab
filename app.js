@@ -1050,6 +1050,22 @@ function setTile(id, html, cls = "") {
   el.className = `tile ${cls}`;
   el.querySelector(".t-value").innerHTML = html;
 }
+
+function renderVsTiles(pw, net) {
+  const host = $("#vs-tiles");
+  host.hidden = !pw;
+  if (!pw) { host.replaceChildren(); return; }
+  const tile = (label, value, cls) =>
+    `<div class="tile ${cls}"><div class="t-label">${label}</div><div class="t-value">${value}</div></div>`;
+  let html = "";
+  for (const [metric, netV, pwV] of [["KS", net?.ks, pw.ks], ["Density gap (ISE)", net?.ise, pw.ise]]) {
+    const decided = netV != null && pwV != null;
+    html += tile(`${metric} \u00b7 MLP vs truth`, fmt(netV), decided ? (netV <= pwV ? "good" : "bad") : "");
+    html += tile(`${metric} \u00b7 Parzen vs truth`, fmt(pwV), decided ? (pwV <= netV ? "good" : "bad") : "");
+  }
+  host.innerHTML = html;
+}
+
 function log(text, cls = "") {
   const el = $("#trainlog");
   const line = document.createElement("div");
@@ -1124,6 +1140,8 @@ function onTrainMessage(msg) {
       { label: "Parzen", color: C.parzen(), width: 1.5, x: msg.grid, y: msg.parzen_pdf },
       { label: "network derivative", color: C.net(), x: [], y: [] },
     ]);
+    t.parzenRef = { ks: msg.parzen_ks, ise: msg.parzen_ise };
+    renderVsTiles(t.parzenRef, null);
     log(`training started · layers [${msg.layer_sizes.join(", ")}] · ${msg.n_weights.toLocaleString("en-US")} weights`, "em");
     return;
   }
@@ -1134,6 +1152,7 @@ function onTrainMessage(msg) {
     setTile("ksT", fmt(msg.ks_truth));
     setTile("mass", fmt(msg.mass, 4), Math.abs(msg.mass - 1) < 0.01 ? "good" : "");
     setTile("viol", `${fmt(msg.violations * 100)}<span class="unit">%</span>`, msg.violations === 0 ? "good" : "bad");
+    renderVsTiles(t.parzenRef, { ks: msg.ks_truth, ise: msg.ise });
     fitChart.set([
       { label: "truth", color: C.truth(), dash: "6 4", x: h.grid, y: h.truth_cdf },
       { label: "training labels", color: C.parzen(), type: "dots", x: h.target_points.x, y: h.target_points.y },

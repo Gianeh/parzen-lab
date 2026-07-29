@@ -217,7 +217,6 @@
         <select id="monotonicity">
           <option value="none" selected>none (unconstrained)</option>
           <option value="penalty">soft penalty on dF/dx &lt; 0</option>
-          <option value="sill">Sill: monotone by construction</option>
         </select>
         <p class="sub" id="mono-note">The study's winner is downstream rectification, below.</p>
       </div>
@@ -262,6 +261,7 @@
         <div class="viz">
           <div class="status-line"><span class="status-dot" id="status-dot"></span><span id="status-text">idle</span></div>
           <div class="tiles" id="net-tiles"></div>
+          <div class="tiles" id="vs-tiles" hidden></div>
           <div class="chart-card">
             <div class="chart-head">
               <div><h4>The network</h4>

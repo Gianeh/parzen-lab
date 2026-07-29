@@ -296,14 +296,14 @@ function evalSnapshot() {
   let cdf, pdf;
   if (c.rectify) [cdf, pdf] = rectifyCdf(raw, c.grid);
   else { cdf = raw; pdf = numericGradient(raw, c.grid).map((v) => Math.max(v, 0)); }
-  let pdfMse = 0;
-  for (let i = 0; i < pdf.length; i++) pdfMse += (pdf[i] - c.truthPdf[i]) ** 2;
+  const sq = new Float64Array(pdf.length);
+  for (let i = 0; i < pdf.length; i++) sq[i] = (pdf[i] - c.truthPdf[i]) ** 2;
   return {
     net_cdf: [...cdf].map((v) => Math.round(v * 1e6) / 1e6),
     net_pdf: [...pdf].map((v) => Math.round(v * 1e6) / 1e6),
     ks_truth: ksDistance(cdf, c.truthCdf),
     ks_target: ksDistance(cdf, c.targetCdf),
-    pdf_mse: pdfMse / pdf.length,
+    ise: trapezoid(sq, c.grid),
     mass: trapezoid(pdf, c.grid),
     violations: viol,
   };
@@ -419,6 +419,12 @@ function setupTraining(cfg) {
     parzen_cdf: payload.parzen_cdf, parzen_pdf: payload.parzen_pdf,
     target_points: { x: pick.map((i) => samples[i]), y: pick.map((i) => targets[i]),
                      shown: show, total: n },
+    parzen_ks: payload.ks_vs_truth,
+    parzen_ise: (() => {
+      const sq = new Float64Array(grid.length);
+      for (let i = 0; i < grid.length; i++) sq[i] = (payload.parzen_pdf[i] - payload.truth_pdf[i]) ** 2;
+      return trapezoid(sq, grid);
+    })(),
     layer_sizes: model.sizes,
     n_weights: nWeights,
     pruned: prunedList(),
