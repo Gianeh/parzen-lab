@@ -84,7 +84,7 @@ const STRATEGY_NOTES = {
   likelihood_cv: "Leave-one-out likelihood search. Strong at small n; O(n²), capped at n ≤ 2000.",
   lscv: "Least-squares CV, minimizes integrated squared error. O(n²), capped at n ≤ 2000.",
 };
-const STRATEGY_LABELS = { sqrt_n: "h₁ / √n (fixed schedule)" };
+const STRATEGY_LABELS = { sqrt_n: "h₁", manual: "h" };
 
 /* ---------------------------------------------------------------- a small SVG line chart */
 
@@ -1267,7 +1267,8 @@ async function boot() {
   state.reg = {
     distributions: Object.fromEntries(Object.entries(DISTRIBUTIONS).map(([k, v]) => [k, { ...v.params }])),
     kernels: Object.keys(KERNELS),
-    strategies: Object.keys(STRATEGIES),
+    // ponytail: temporarily only these two in the UI; restore Object.keys(STRATEGIES) for the rest
+    strategies: ["sqrt_n", "manual"],
     activations: ["sigmoid", "tanh", "softplus", "silu"],
     cv_max_n: CV_MAX_N,
   };
